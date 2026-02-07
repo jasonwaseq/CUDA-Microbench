@@ -1,0 +1,13 @@
+# build artifacts
+vec_add_bench
+matmul_bench
+
+# results & logs
+results/
+
+# editor junk
+*.swp
+*.tmp
+
+# OS
+.DS_Store
