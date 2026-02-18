@@ -6,6 +6,10 @@
 #include <chrono>
 #include <cuda_runtime.h>
 
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
 #define CUDA_CHECK(call) do {                                      \
   cudaError_t e = (call);                                          \
   if (e != cudaSuccess) {                                          \
@@ -97,7 +101,10 @@ static float time_tiled(const float* dA, const float* dB, float* dC, int N, dim3
   cudaEventDestroy(start);
   cudaEventDestroy(stop);
   return ms;
+  return ms;
 }
+
+
 
 static void usage(const char* prog) {
   printf("Usage: %s [--N <size>] [--iters <k>] [--csv <path>]\n", prog);
@@ -116,6 +123,33 @@ static bool spot_check(const std::vector<float>& A, const std::vector<float>& B,
     if (fabs(C[r*N + c] - (float)ref) > 1e-1f) return false;
   }
   return true;
+}
+
+static void ensure_results_dir() {
+  struct stat st = {0};
+  if (stat("results", &st) == -1) {
+    mkdir("results", 0755);
+  }
+}
+
+template <int TILE, typename Func>
+static void run_tiled(int N, int iters, float* dA, float* dB, float* dC, size_t bytes,
+                      std::vector<float>& hA, std::vector<float>& hB, std::vector<float>& hC,
+                      FILE* f, Func& gflops_from_ms) {
+    dim3 block(TILE, TILE);
+    dim3 grid((N + TILE - 1)/TILE, (N + TILE - 1)/TILE);
+
+    (void)time_tiled<TILE>(dA, dB, dC, N, block, grid);
+
+    double sum = 0.0;
+    for (int k = 0; k < iters; k++) sum += time_tiled<TILE>(dA, dB, dC, N, block, grid);
+    double ms = sum / iters;
+
+    CUDA_CHECK(cudaMemcpy(hC.data(), dC, bytes, cudaMemcpyDeviceToHost));
+    bool ok = spot_check(hA, hB, hC, N);
+
+    fprintf(f, "%d,tiled,%d,%.6f,%.3f\n", N, TILE, ms, gflops_from_ms(ms));
+    printf("GPU tiled  (tile %2d):     %.3f ms | %.2f GFLOP/s | %s\n", TILE, ms, gflops_from_ms(ms), ok ? "OK" : "FAIL");
 }
 
 int main(int argc, char** argv) {
@@ -156,6 +190,8 @@ int main(int argc, char** argv) {
   CUDA_CHECK(cudaMemcpy(dB, hB.data(), bytes, cudaMemcpyHostToDevice));
 
 
+  ensure_results_dir();
+
   FILE* f = fopen(csv_path, "w");
   if (!f) { perror("fopen(csv)"); return 1; }
   fprintf(f, "N,kernel,tile,ms,gflops\n");
@@ -178,7 +214,10 @@ int main(int argc, char** argv) {
     double ms = sum / iters;
 
     fprintf(f, "%d,naive,0,%.6f,%.3f\n", N, ms, gflops_from_ms(ms));
-    printf("GPU naive  (block 16x16): %.3f ms | %.2f GFLOP/s\n", ms, gflops_from_ms(ms));
+    
+    CUDA_CHECK(cudaMemcpy(hC.data(), dC, bytes, cudaMemcpyDeviceToHost));
+    bool ok = spot_check(hA, hB, hC, N);
+    printf("GPU naive  (block 16x16): %.3f ms | %.2f GFLOP/s | %s\n", ms, gflops_from_ms(ms), ok ? "OK" : "FAIL");
   }
 
   // Tiled sweeps
@@ -186,55 +225,9 @@ int main(int argc, char** argv) {
   TileCfg tiles[] = {{8},{16},{32}};
 
   for (auto cfg : tiles) {
-    if (cfg.tile == 8) {
-      const int TILE = 8;
-      dim3 block(TILE, TILE);
-      dim3 grid((N + TILE - 1)/TILE, (N + TILE - 1)/TILE);
-
-      (void)time_tiled<TILE>(dA, dB, dC, N, block, grid);
-
-      double sum = 0.0;
-      for (int k = 0; k < iters; k++) sum += time_tiled<TILE>(dA, dB, dC, N, block, grid);
-      double ms = sum / iters;
-
-      CUDA_CHECK(cudaMemcpy(hC.data(), dC, bytes, cudaMemcpyDeviceToHost));
-      bool ok = spot_check(hA, hB, hC, N);
-
-      fprintf(f, "%d,tiled,%d,%.6f,%.3f\n", N, TILE, ms, gflops_from_ms(ms));
-      printf("GPU tiled  (tile %2d):     %.3f ms | %.2f GFLOP/s | %s\n", TILE, ms, gflops_from_ms(ms), ok ? "OK" : "FAIL");
-    } else if (cfg.tile == 16) {
-      const int TILE = 16;
-      dim3 block(TILE, TILE);
-      dim3 grid((N + TILE - 1)/TILE, (N + TILE - 1)/TILE);
-
-      (void)time_tiled<TILE>(dA, dB, dC, N, block, grid);
-
-      double sum = 0.0;
-      for (int k = 0; k < iters; k++) sum += time_tiled<TILE>(dA, dB, dC, N, block, grid);
-      double ms = sum / iters;
-
-      CUDA_CHECK(cudaMemcpy(hC.data(), dC, bytes, cudaMemcpyDeviceToHost));
-      bool ok = spot_check(hA, hB, hC, N);
-
-      fprintf(f, "%d,tiled,%d,%.6f,%.3f\n", N, TILE, ms, gflops_from_ms(ms));
-      printf("GPU tiled  (tile %2d):     %.3f ms | %.2f GFLOP/s | %s\n", TILE, ms, gflops_from_ms(ms), ok ? "OK" : "FAIL");
-    } else if (cfg.tile == 32) {
-      const int TILE = 32;
-      dim3 block(TILE, TILE);
-      dim3 grid((N + TILE - 1)/TILE, (N + TILE - 1)/TILE);
-
-      (void)time_tiled<TILE>(dA, dB, dC, N, block, grid);
-
-      double sum = 0.0;
-      for (int k = 0; k < iters; k++) sum += time_tiled<TILE>(dA, dB, dC, N, block, grid);
-      double ms = sum / iters;
-
-      CUDA_CHECK(cudaMemcpy(hC.data(), dC, bytes, cudaMemcpyDeviceToHost));
-      bool ok = spot_check(hA, hB, hC, N);
-
-      fprintf(f, "%d,tiled,%d,%.6f,%.3f\n", N, TILE, ms, gflops_from_ms(ms));
-      printf("GPU tiled  (tile %2d):     %.3f ms | %.2f GFLOP/s | %s\n", TILE, ms, gflops_from_ms(ms), ok ? "OK" : "FAIL");
-    }
+    if (cfg.tile == 8) run_tiled<8>(N, iters, dA, dB, dC, bytes, hA, hB, hC, f, gflops_from_ms);
+    else if (cfg.tile == 16) run_tiled<16>(N, iters, dA, dB, dC, bytes, hA, hB, hC, f, gflops_from_ms);
+    else if (cfg.tile == 32) run_tiled<32>(N, iters, dA, dB, dC, bytes, hA, hB, hC, f, gflops_from_ms);
   }
 
   fclose(f);

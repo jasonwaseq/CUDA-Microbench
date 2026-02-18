@@ -6,6 +6,10 @@
 #include <vector>
 #include <cuda_runtime.h>
 
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
 #define CUDA_CHECK(call) do {                                      \
   cudaError_t e = (call);                                          \
   if (e != cudaSuccess) {                                          \
@@ -96,7 +100,11 @@ int main(int argc, char** argv) {
   int thread_opts[] = {64, 128, 256, 512, 1024};
 
   // Ensure results directory exists (best effort)
-  system("mkdir -p results >/dev/null 2>&1");
+  // Ensure results directory exists (best effort)
+  struct stat st = {0};
+  if (stat("results", &st) == -1) {
+    mkdir("results", 0755);
+  }
 
   FILE* f = fopen(csv_path, "w");
   if (!f) { perror("fopen(csv)"); return 1; }
